@@ -49,7 +49,8 @@ def trigger(repo: str, wf: str, ref: str, versions: str, token: str) -> None:
 
 def find_run(repo: str, wf: str, token: str, after_ts: float) -> int:
     url = f"{API}/repos/{repo}/actions/workflows/{wf}/runs?per_page=5"
-    for _ in range(30):
+    # Ditingkatkan menjadi 60 kali (3 menit) agar tidak mudah menyerah
+    for _ in range(60):
         time.sleep(3)
         runs = requests.get(url, headers=headers(token), timeout=30).json()
         for run in runs.get("workflow_runs", []):
@@ -96,17 +97,28 @@ def main() -> None:
     ap.add_argument("--versions", default="", help="pisah koma; kosong = pakai config/versions.json")
     ap.add_argument("--out", default="so_out")
     ap.add_argument("--token-env", default="GH_TOKEN")
+    ap.add_argument("--skip-trigger", action="store_true", help="Langsung download run terakhir yang sukses tanpa trigger baru")
     args = ap.parse_args()
 
     token = os.environ.get(args.token_env)
     if not token:
         sys.exit(f"[!] env {args.token_env} belum di-set")
 
-    start = time.time()
-    trigger(args.repo, args.workflow, args.ref, args.versions, token)
-    run_id = find_run(args.repo, args.workflow, token, start)
-    print(f"[+] run_id={run_id}")
-    wait_run(args.repo, run_id, token)
+    if args.skip_trigger:
+        # Cari run terakhir yang sukses
+        url = f"{API}/repos/{args.repo}/actions/workflows/{args.workflow}/runs?status=success&per_page=1"
+        runs = requests.get(url, headers=headers(token), timeout=30).json().get("workflow_runs", [])
+        if not runs:
+            sys.exit("[!] Belum ada build yang sukses.")
+        run_id = runs[0]["id"]
+        print(f"[+] Mengunduh artifact dari Run ID: {run_id} (Skip Trigger)")
+    else:
+        start = time.time()
+        trigger(args.repo, args.workflow, args.ref, args.versions, token)
+        run_id = find_run(args.repo, args.workflow, token, start)
+        print(f"[+] run_id={run_id}")
+        wait_run(args.repo, run_id, token)
+
     download_artifacts(args.repo, run_id, token, args.out)
 
 
