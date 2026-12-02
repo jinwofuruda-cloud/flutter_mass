@@ -1,0 +1,110 @@
+name: Build libapp.so Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Daftar versi Flutter (pisah koma, kosongkan = pakai config/versions.json)'
+        required: false
+        default: ''
+      ref:
+        description: 'Git ref project Flutter'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.gen.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: gen
+        name: Generate matrix versions
+        run: |
+          python3 - <<'EOF'
+          import json, os
+
+          raw = os.environ.get("INPUT_VERSIONS", "").strip()
+          if raw:
+              arr = [v.strip() for v in raw.split(",") if v.strip()]
+          else:
+              with open("config/versions.json") as f:
+                  arr = json.load(f)
+          if not arr:
+              raise SystemExit("Daftar versi kosong")
+
+          out = json.dumps(arr)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"versions={out}\n")
+          print("versions =", out)
+          EOF
+        env:
+          INPUT_VERSIONS: ${{ inputs.versions }}
+
+  build-so:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        flutter-version: ${{ fromJSON(needs.prepare.outputs.versions) }}
+
+    defaults:
+      run:
+        working-directory: app
+
+    steps:
+      - name: Checkout tooling repo
+        uses: actions/checkout@v4
+
+      - name: Checkout Flutter project
+        uses: actions/checkout@v4
+        with:
+          repository: jinwofuruda-cloud/gallery
+          token: ${{ secrets.GH_PAT }}
+          ref: ${{ inputs.ref }}
+          path: app
+
+      - name: Setup Flutter ${{ matrix.flutter-version }}
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ matrix.flutter-version }}
+          channel: stable
+          cache: true
+
+      - name: Cache pub
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            app/.dart_tool
+          key: pub-${{ matrix.flutter-version }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ matrix.flutter-version }}-
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build APK arm64 only
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Extract libapp*.so
+        run: |
+          mkdir -p out
+          unzip -j build/app/outputs/flutter-apk/app-release.apk \
+            "lib/arm64-v8a/libapp*.so" -d out/
+          ls -la out/
+
+      - name: Upload libapp.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: libapp-so-${{ matrix.flutter-version }}
+          path: app/out/libapp*.so
+          if-no-files-found: error
+          retention-days: 14
